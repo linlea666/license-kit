@@ -51,6 +51,10 @@ jobs:
           tags: |
             ghcr.io/linlea666/license-kit-web:${{ github.ref_name }}
             ghcr.io/linlea666/license-kit-web:latest
+      - name: 冒烟测试：在 amd64 机器上运行刚发布的镜像（arm64 版本在发布前的虚拟机演练里验证）
+        run: |
+          docker run --rm ghcr.io/linlea666/license-kit-api:${{ github.ref_name }} version | grep -qx "${{ github.ref_name }}"
+          docker run --rm --entrypoint caddy ghcr.io/linlea666/license-kit-web:${{ github.ref_name }} validate --config /etc/caddy/Caddyfile --adapter caddyfile
       - name: 更新 VERSION（服务器 lp update 以它为准）
         run: |
           git config user.name "github-actions[bot]"
