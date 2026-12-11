@@ -1,9 +1,8 @@
-# 授权平台客户端对接文档（v1 草稿）
+# 授权平台客户端对接文档（v1.1）
 
 > **读者**：要接入激活码授权的软件开发者，以及帮忙写代码的 AI。
-> **状态**：v1，对应服务端 L2 和 Rust SDK L3。接口和 SDK 都已实现，并经过自动测试和本地实际运行验证。
-> 部署在 L5 完成后，再补充正式域名。
-> **机器可读的测试数据**：[`testdata/vectors.json`](../testdata/vectors.json)，包含激活码校验位、示例令牌及公钥、配置签名样例。你的实现必须能通过这些向量。
+> **状态**：v1.1。v1 是激活、续期、解绑、会员中心、获取链接；v1.1 新增「内容与运营」：入口配置、帮助教程、用户反馈、软件更新、公告与平台维护开关、用户协议（4.6、4.9–4.12 和第 10 节）。接口和 SDK 都已实现，并经过自动测试和本地实际运行验证。
+> **机器可读的测试数据**：[`testdata/vectors.json`](../testdata/vectors.json)，包含激活码校验位、示例令牌及公钥、配置签名样例、帮助教程签名样例。你的实现必须能通过这些向量。
 
 ---
 
@@ -18,6 +17,7 @@
 - 需要实现：激活弹窗（含获取激活码按钮）、启动时离线校验令牌、每 12 小时自动续期、会员中心（显示到期时间和激活记录）、解绑本机。
 - 功能是否可用只看令牌 ent 里该分类或 all 的 exp 是否晚于当前时间（第 6 节）。
 - 错误按第 8 节的错误码显示中文提示，不要显示 message 字段。
+- 软件里的「联系客服」「代理加盟」「帮助」「反馈」「公告」「检查更新」「用户协议」等都由后台配置，按第 10 节接入，不要写死文字和链接。
 - 完成后用 testdata/vectors.json 里的向量写单元测试：激活码校验、令牌验签、篡改令牌必须失败、配置签名验证。
 ```
 
@@ -28,7 +28,7 @@
 1. **建产品**：系统自动生成 `app_key`、第一把签名密钥 `k1`，以及保留分类 `all`（覆盖全部分类）。
 2. **建分类**：比如 `douyin`、`weibo`，或者 `pro`。
 3. **建套餐**：选分类，填时长（也可以设为永久）、设备数、换绑规则；按需加次数限制（比如每天 50 次）和功能属性（比如 `watermark=false`）。
-4. **配置获取链接**：激活弹窗里「购买 / 续费 / 客服 / 常见问题」按钮指向哪里，都在后台配置，**不要写死在软件里**。
+4. **配置入口**（后台「内容运营 → 入口配置」）：软件里「购买 / 续费 / 客服 / 代理加盟 / 交流群……」按钮的文字、位置、顺序和点击动作都在后台配置，**不要写死在软件里**。帮助教程、公告、平台维护、用户协议也在「内容运营」里；新版本在「版本发布」里发布；用户反馈在「用户反馈」里回复。
 5. 打开产品的「**接入信息**」，复制以下 4 项到软件里：
 
 | 项 | 示例 | 用途 |
@@ -62,10 +62,32 @@ match client.license() {
 client.spawn_auto_refresh(Some(app_version.into()));              // 后台定时续期
 let preview = client.activate(code, &DeviceInfo::current(app_version), true).await?;  // 预览
 client.activate(code, &DeviceInfo::current(app_version), false).await?;               // 激活
-let cfg = client.config("zh-CN", channel).await?;   // 已验签的获取链接
+let cfg = client.config("zh-CN", channel).await?;   // 已验签的入口、更新提示、公告、平台维护、协议
 let st = client.status().await?;                    // 会员中心
 client.unbind().await?;                             // 解绑本机
 ```
+
+使用 v1.1 的内容与运营功能时，创建客户端时声明能力和版本号（第 10 节）：
+
+```rust
+let client = Arc::new(
+    Client::builder(api_base, app_key)
+        .fingerprint_salt(fingerprint_salt)
+        .public_key("k1", public_key_base64)
+        .config_caps(&["placements", "qrcode", "copy", "notices", "platforms"])
+        .app_version(env!("CARGO_PKG_VERSION"))
+        .build()?,
+);
+let cfg = client.config("zh-CN", channel).await?;
+for link in cfg.links_at("user_center") { /* 按 link.action 画按钮 */ }
+if let Some(p) = cfg.platform("douyin") { /* 维护中：直接提示 p.message */ }
+let cfg = client.refresh_config("zh-CN", channel).await?;      // 解析失败时忽略缓存重新拉
+let help = client.help("zh-CN").await?;                          // 帮助教程（已验签）
+let ticket = client.submit_feedback(&NewFeedback { category: "parse_fail".into(), content, contact, context, app_version }).await?;
+let view = client.feedback(&ticket.id, &ticket.secret).await?;   // 查看回复
+```
+
+软件更新不经过 SDK：Tauri 软件直接用官方的 `tauri-plugin-updater`，见 4.11。
 
 **错误处理**：
 - `err.code()` 返回第 8 节的错误码；
@@ -78,7 +100,8 @@ client.unbind().await?;                             // 解绑本机
 - 离线验签、72 小时离线宽限、防时钟回拨；
 - 密钥轮换时自动拉取新公钥；
 - 本机时钟不准时，按服务器时间校正后重试；
-- 配置验签和缓存。
+- 配置和帮助教程的验签与缓存；
+- 反馈提交时自动带上指纹、令牌和系统版本。
 
 详见 [sdk/rust/README.md](../sdk/rust/README.md)。完整的可运行示例是 `sdk/rust/examples/license-cli.rs`。
 
@@ -107,6 +130,8 @@ client.unbind().await?;                             // 解绑本机
 | 对象 | 规则 |
 |---|---|
 | 激活和试用 | 每个 IP 每小时 10 次、每台设备每小时 10 次（`dry_run` 也计数）。连续失败 5 次后冷却 15 分钟，换 IP 也没用，因为同时按设备计。 |
+| 用户反馈 | 每台设备每小时 5 条、每天 20 条；每个 IP 每小时 20 条 |
+| 检查更新 | 每台设备每分钟 10 次（没带指纹时按 IP） |
 | 其他接口 | 每个 IP 每分钟 120 次 |
 | 被限流时 | 返回 HTTP 429，错误码 `rate_limited`，`detail.retry_after` 是需要等待的秒数 |
 
@@ -202,7 +227,7 @@ fingerprint = hex( sha256( fingerprint_salt + ":" + 机器唯一标识 ) )
 | `token_invalid` | 令牌签名不对、不是这个产品的，或者签发已超过 30 天 | **清除本地令牌**，回到未激活状态 |
 | `device_mismatch` | 指纹对不上 | 同上 |
 | `revoked` | 设备被冻结，或者权益全部被作废、冻结、解绑 | 同上 |
-| `version_blocked` | 当前版本已被停止服务 | 提示升级 |
+| `version_blocked` | 当前版本被拉黑，或低于后台设置的「最低支持版本」 | **保留本地令牌**，直接进入强制更新界面 |
 | `app_disabled` | 产品停用或维护中 | **保留本地令牌**，继续按离线规则使用 |
 | `rate_limited`、`replay`、网络错误、5xx | 暂时性问题 | **保留本地令牌**，稍后重试 |
 
@@ -244,7 +269,22 @@ fingerprint = hex( sha256( fingerprint_salt + ":" + 机器唯一标识 ) )
 - `activations[].status` 的取值：`active`、`released`（已解绑）、`frozen`、`revoked`。
 - `source` 的取值：`code`（激活码）、`trial`（试用）。
 
-### 4.6 `GET /config?locale=zh-CN&channel=<渠道>&app_version=0.3.0`：获取链接等配置
+### 4.6 `GET /config?locale=zh-CN&channel=<渠道>&app_version=0.3.0&caps=placements,qrcode,copy,notices,platforms`：入口、更新、公告等配置
+
+**参数**：
+- `locale`：界面语言，如 `zh-CN`。
+- `channel`：软件安装包里带的渠道标识（比如从哪个店铺下载的），没有就不传。同一个分类，渠道专属的入口优先于默认入口。
+- `app_version`：软件当前版本。带上后，服务端按它过滤公告、计算更新的提示方式。
+- `caps`：软件支持哪些能力，逗号分隔。**服务端只下发声明过的内容**，所以旧版软件不受影响：
+
+| caps | 作用 |
+|---|---|
+| `placements` | 入口带上显示位置 `placements`、排序 `sort`、动作 `action`；同一种入口可以有多个（比如两个交流群） |
+| `qrcode`、`copy` | 下发「显示二维码」「复制文字」类入口（需同时声明 `placements`）。没声明时只收到「打开网页」类入口 |
+| `notices` | 下发公告 `notices` |
+| `platforms` | 下发平台维护状态 `platforms`，并把 `ttl` 降为 600 秒，让维护开关 10 分钟内生效 |
+
+**不带 `caps` 时**（v1 的格式，旧版软件看到的就是这样）：
 
 ```json
 { "ok": true, "data": {
@@ -258,18 +298,59 @@ fingerprint = hex( sha256( fingerprint_salt + ":" + 机器唯一标识 ) )
 } }
 ```
 
-如果后台设置了版本信息，还会多一个 `"update": { "latest": "0.4.0", "min_supported": "0.3.0", "url": "https://…" }`，它同样在签名范围内。
+**带上 `caps=placements,qrcode,copy,notices,platforms` 时**（示例取自本地实际运行）：
 
-**字段说明**：
-- `kind` 的取值：`purchase`、`renew`、`support`、`faq`。`scope` 为空表示通用链接。
-- `channel` 参数：用软件安装包里带的渠道标识（比如从哪个店铺下载的），没有就不传。同一个分类，渠道专属的链接优先于默认链接。
+```json
+{ "ok": true, "data": {
+  "links": [
+    { "kind": "purchase", "url": "https://shop.example.com/all", "label": "购买激活码", "placements": ["activation"], "action": "open_url" },
+    { "kind": "support", "label": "联系客服", "note": "工作日 9:00–22:00", "placements": ["user_center", "help"], "action": "qrcode",
+      "qrcode": { "title": "扫码添加客服微信",
+                  "image": { "url": "https://<域名>/api/files/9ab1…e4.png", "width": 430, "height": 430, "sha256": "9ab1…e4" },
+                  "copy_text": "jiexi_kefu", "copy_label": "微信号", "hint": "添加时请备注「解析大师」" } },
+    { "kind": "agent", "url": "https://agent.example.com", "label": "代理加盟", "placements": ["user_center", "sidebar"], "sort": 2, "action": "open_url" },
+    { "kind": "community", "url": "https://wx-group.example.com", "label": "微信群", "placements": ["help"], "sort": 1, "action": "open_url" },
+    { "kind": "community", "url": "https://qq-group.example.com", "label": "QQ 群", "placements": ["help"], "sort": 2, "action": "open_url" },
+    { "kind": "website", "label": "官网地址", "placements": ["about"], "action": "copy", "qrcode": { "copy_text": "kolcue.com", "copy_label": "网址" } }
+  ],
+  "update": { "latest": "0.2.0", "min_supported": "0.1.0", "url": "https://example.com/download", "mode": "prompt" },
+  "notices": [
+    { "id": "n_12", "level": "warning", "title": "抖音解析临时维护", "content": "预计今晚恢复。其他平台不受影响。",
+      "placement": "banner", "dismissible": true, "ends_at": 1797086400, "versions": ">=0.1.0 <0.2.0",
+      "entry": { "label": "查看详情", "action": "open_url", "url": "https://status.example.com" } }
+  ],
+  "platforms": [ { "scope": "douyin", "status": "maintenance", "message": "抖音解析维护中，预计今晚恢复", "until": 1797086400 } ],
+  "agreement": { "version": 3, "title": "用户协议与隐私政策", "summary": "我们只收集激活所需的设备信息……" },
+  "ttl": 600, "iat": 1796947860, "kid": "k1", "signature": "…"
+} }
+```
+
+**入口（`links[]`）的字段**：
+
+| 字段 | 说明 |
+|---|---|
+| `kind` | 入口的用途。常用：`purchase` 购买、`renew` 续费、`support` 客服、`faq` 常见问题、`agent` 代理加盟、`community` 交流群、`website` 官网、`tutorial` 视频教程、`terms` 用户协议、`privacy` 隐私政策；后台也可以自定义。软件靠它做业务判断（如激活弹窗按分类找 `purchase`），**按钮上显示什么只看 `label`** |
+| `scope` | 分类；为空表示通用 |
+| `label` | 按钮文字（≤ 12 字）。软件不要内置默认文字 |
+| `note` | 按钮旁的小字（≤ 20 字），可选 |
+| `placements` | 显示位置，可多个：`user_center` 用户中心、`help` 帮助页、`activation` 激活弹窗、`sidebar` 侧栏左下角、`about` 关于 / 设置页。**不认识的位置忽略**。为空表示只供业务逻辑使用 |
+| `sort` | 同一位置内的排序，小的在前；缺省为 0 |
+| `action` | `open_url`：用系统浏览器打开 `url`；`qrcode`：在软件内弹窗显示 `qrcode`；`copy`：复制 `qrcode.copy_text` 并提示「已复制」。**不认识的动作，整个入口不显示** |
+| `url` | `action` 为 `open_url` 时才有，只会是 https |
+| `qrcode` | `title` 弹窗标题、`image` 二维码图片（`qrcode` 动作必有）、`copy_text` 可复制的文字、`copy_label` 它的名称（如「微信号」）、`hint` 提示语 |
+
+**二维码图片必须校验**：图片地址和 `sha256` 都在签名范围内。客户端下载图片后计算 sha256，**不一致就不显示二维码**，只显示「暂时无法显示二维码，请稍后再试」。这是为了防止二维码在传输途中被替换成诈骗二维码。
+
+**其他字段**：
+- `update`：后台设置了版本信息或用了「版本发布」时才有。`latest` 是灰度 100% 的最新正式版，`min_supported` 是最低支持版本，`url` 是下载页，`mode` 是这台设备应有的提示方式（`silent` / `prompt` / `forced`，用了版本发布才有）。用途是**不下载安装包也能在设置页显示「有新版本」**；真正的下载和安装走 4.11。
+- `notices`、`platforms`、`agreement`：见第 10 节。
 
 **必须先验签再使用**：
 1. 去掉 `signature` 字段；
 2. 把剩下的内容按 RFC 8785（JCS）规范化，见第 7 节；
 3. 用 `kid` 对应的公钥做 Ed25519 验签；`signature` 是 base64url 编码，没有填充。
 
-**缓存**：验签通过后缓存 `ttl` 秒。拉取失败时，使用上一份验签通过的缓存。
+**缓存**：验签通过后缓存 `ttl` 秒（带 `platforms` 时是 600 秒，否则 21600 秒）。拉取失败时，使用上一份验签通过的缓存。缓存键要包含完整的查询参数（`caps` 不同，内容就不同）。
 
 ### 4.7 `GET /keys`：公钥列表
 
@@ -290,12 +371,132 @@ fingerprint = hex( sha256( fingerprint_salt + ":" + 机器唯一标识 ) )
 ```
 - **怎么上报**：本地累计，每天或每小时报一次；离线时攒着，下次联网补报。
 - **只能报后台登记过的计数器和维度**：其他的一律返回 `unknown_counter`。
-  - 每个产品自带 `funnel`（维度 `step`）和 `link_click`（维度 `kind`、`scope`）；
+  - 每个产品自带 `funnel`（维度 `step`）、`link_click`（维度 `kind`、`scope`）、`update`（维度 `step`、`version`，见 4.11）和 `agreement`（维度 `version`，见第 10 节）；
   - 其余计数器在后台「计数器」里添加。
 - **报的是累计值，不是增量**：同一设备同一天重复上报时，服务端取最大值，不累加。
 - **`day` 的范围**：只接受最近 30 天，按产品时区计算。
 - **隐私**：只报次数和类型，**不要**报链接、标题、文件路径等内容。「改进产品」类计数器要在设置里提供关闭开关。
 - **平台健康告警**（可选）：如果后台给产品开启了健康检查（比如计数器 `parse`），每次解析按结果计数，维度用 `platform`（平台）和 `result`（结果）。成功时 `result` 用后台配置的值，默认 `ok`；失败时填失败原因，比如 `plugin_broken`、`timeout`。示例：`{ "name": "parse", "platform": "douyin", "result": "ok", "count": 42 }`。
+
+### 4.9 `GET /help?locale=zh-CN`：帮助教程
+
+只需要 `X-App-Key`，**不需要令牌**（未激活的用户也要能看帮助）。
+
+```json
+{ "ok": true, "data": {
+  "version": 12,
+  "groups": [
+    { "id": "douyin", "title": "抖音", "scope": "douyin",
+      "steps": [
+        { "title": "打开作品，点「分享」", "body": "在抖音里打开要下载的视频或图文\n点右侧的箭头图标",
+          "image": { "url": "https://<域名>/api/files/3f2a…9c.png", "width": 750, "height": 1334, "sha256": "3f2a…9c" } },
+        { "title": "点「复制链接」", "body": "复制后回到软件，会自动识别", "image": null }
+      ] },
+    { "id": "faq", "title": "常见问题", "scope": null, "steps": [ … ] }
+  ],
+  "ttl": 21600, "iat": 1796947860, "kid": "k1", "signature": "…"
+} }
+```
+
+- **验签规则与 `/config` 完全相同**。`testdata/vectors.json` 的 `help` 一节是样例。
+- 分组按顺序显示，每组是「第 1 步、第 2 步……」：标题 + 说明（纯文字，可能有换行）+ 可选的截图。`scope` 用来显示平台图标。
+- 截图同样要**校验 sha256**，不一致就不显示这张图。
+- 后台没发布过教程时返回 `version: 0, groups: []`（不是错误）：软件隐藏「帮助」入口。
+- `version` 每次发布都会变大（包括回滚）。版本没变时可以继续用本地缓存的图片。
+- 语言匹配：完全相同 > 语言相同（`zh`）> 任意一份已发布的。
+
+### 4.10 用户反馈
+
+**`POST /feedback`：提交**
+
+```json
+{ "fingerprint": "1ea0a812…", "token": "（可选：已激活时带上，后台能看到这台设备的权益）",
+  "category": "parse_fail", "content": "抖音图文解析不出来", "contact": "微信 abc123",
+  "context": { "platform": "douyin", "error_code": "parse", "link": "https://v.douyin.com/xxx/" },
+  "app_version": "0.1.0", "os": "macos 15.2", "ts": 1796947860, "nonce": "…" }
+```
+
+- `category`：`parse_fail` 解析失败、`download_fail` 下载失败、`suggestion` 建议、`license` 会员 / 激活问题、`other` 其他。
+- `content` 1–1000 字；`contact` 可选，≤ 100 字。
+- `context` 可选，只认 `platform`（≤ 32 字符）、`error_code`（≤ 64）、`link`（≤ 500，必须是 http(s)），其他字段会被丢掉。
+- **隐私**：`link` 只有用户主动勾选「附上出错的链接」时才带。其余字段不要放任何链接、标题、文件路径。
+- 这个接口在产品「维护中」时照常可用。
+
+成功：
+```json
+{ "ok": true, "data": { "id": "fb_5k3x0q9m2a8c1d7e", "secret": "9f2c…（64 个字符）" } }
+```
+**`secret` 只返回这一次**，客户端保存在本地（和 id 一起），用来查看回复。
+
+错误码：`feedback_invalid`（`detail.field` 指出哪个字段不对）、`rate_limited`、`replay`、`bad_request`。
+
+**`GET /feedback/{id}`：查看处理状态和回复**
+
+请求头带 `X-Feedback-Secret: <secret>`（**不要放在网址里**，网址会被写进各处的访问日志）。
+
+```json
+{ "ok": true, "data": {
+  "id": "fb_5k3x0q9m2a8c1d7e", "category": "parse_fail", "content": "抖音图文解析不出来", "created_at": 1796947860,
+  "status": "replied",
+  "replies": [ { "content": "已修复，请更新到 0.1.1", "created_at": 1796990000 } ]
+} }
+```
+- `status`：`new` 待处理、`processing` 处理中、`replied` 已回复、`closed` 已关闭。
+- id 不存在或 secret 不对，都返回 404 `not_found`。
+
+### 4.11 `GET /update/{target}/{arch}/{current_version}?channel=stable`：检查更新
+
+**这个接口按 Tauri 更新组件（`tauri-plugin-updater`）的约定实现**，Tauri 软件直接配置使用，不需要 SDK。
+
+- 路径里的 `{target}` 是 `darwin` / `windows` / `linux`，`{arch}` 是 `aarch64` / `x86_64` 等，`{current_version}` 是当前版本号。Tauri 会自动替换 `{{target}}`、`{{arch}}`、`{{current_version}}`。
+- 请求头：`X-App-Key`（必填），`X-Device-Fingerprint: <设备指纹>`（用于灰度；不带时只能拿到灰度 100% 的版本）。
+- `channel`：`stable`（默认）或 `beta`。测试版用户也会收到正式版，取最新的一个。
+- 这个接口在产品「维护中」时照常可用。
+
+**没有可用更新**：HTTP **204**，没有内容。
+
+**有更新**：HTTP 200，**直接是 Tauri 要求的格式，不套 `{ ok, data }`**：
+
+```json
+{
+  "version": "0.2.0",
+  "notes": "- 新增快手实况\n- 修复抖音图文偶尔解析失败",
+  "pub_date": "2026-12-20T08:00:00Z",
+  "url": "https://cdn.example.com/app/0.2.0/app_0.2.0_aarch64.app.tar.gz",
+  "signature": "<打包时生成的 .sig 文件内容>",
+  "mode": "prompt",
+  "min_supported": "0.1.0",
+  "size": 52428800
+}
+```
+
+- `mode`、`min_supported`、`size` 是平台加的字段，Tauri 会忽略，软件自己读取：
+  - `silent`：不弹窗，只在设置页显示「有新版本」；
+  - `prompt`：弹窗显示版本号、大小和更新说明，可以「稍后」或「跳过此版本」；
+  - `forced`：必须更新才能继续使用。当前版本低于最低支持版本、或者中间跳过的版本里有强制更新的，都会是 `forced`。
+- 有多个新版本时只返回最新的一个（跨版本直接升级）。
+- macOS 没有对应芯片的安装包时，会使用 `darwin-universal` 的安装包。
+- 灰度：`sha256(设备指纹 + 版本号)` 的前 8 字节当作无符号整数（大端），对 100 取余，小于灰度比例即命中。同一台设备的结果固定。
+- **安全**：安装包由开发者用「更新签名私钥」签名，软件里内置对应公钥，Tauri 只安装签名正确的包。平台不持有这把私钥，所以即使平台被入侵，也推不了恶意更新。这套密钥和授权令牌的密钥是**两套独立的密钥**。
+
+**Tauri 配置示例**（`tauri.conf.json`）：
+
+```json
+{ "plugins": { "updater": {
+  "pubkey": "<tauri signer generate 生成的公钥>",
+  "endpoints": [ "https://<域名>/api/client/v1/update/{{target}}/{{arch}}/{{current_version}}?channel=stable" ]
+} } }
+```
+
+请求头在代码里加：`app.updater_builder().header("X-App-Key", APP_KEY)?.header("X-Device-Fingerprint", client.fingerprint())?.build()?`。切换测试版时，用 `endpoints(...)` 换成 `channel=beta` 的地址。
+
+**更新漏斗统计**：用 4.8 的 `/events` 上报计数器 `update`，维度 `step` 取 `shown`（弹出提示）、`accepted`（点了更新）、`skipped`、`downloaded`、`installed`、`failed`，维度 `version` 是目标版本号。后台「版本发布」页会显示这些数字。
+
+**非 Tauri 软件**：按同样的方式请求这个接口，拿到 `url` 后自行下载，并且**必须自己校验签名**（minisign 格式，用内置的更新公钥）后才能安装。`signature` 是 base64 编码的 minisign 签名文件内容。
+
+### 4.12 `GET /api/files/{sha256}.{png|jpg|webp}`：图片
+
+二维码和教程截图的地址就是这个格式，由 `/config`、`/help` 给出，不需要拼。地址里带 sha256，内容永不变化，可以长期缓存；**不需要** `X-App-Key`。下载后仍要校验 sha256。
 
 ---
 
@@ -404,8 +605,10 @@ fingerprint = hex( sha256( fingerprint_salt + ":" + 机器唯一标识 ) )
 | `trial_used` | 409 | 本机已经试用过了 |
 | `trial_unavailable` | 404 | 本软件暂未开放试用 |
 | `activation_paused` | 403 | 暂停激活，请稍后再试 |
-| `version_blocked` | 403 | 当前版本已停止服务，请升级到最新版本 |
+| `version_blocked` | 403 | 当前版本已停止服务，请升级到最新版本（直接进入强制更新界面） |
 | `app_disabled` | 403 | 服务维护中，请稍后再试（已激活的用户可继续离线使用） |
+| `feedback_invalid` | 422 | 反馈内容为空或太长，请修改后再提交 |
+| `not_found` | 404 | 查看反馈时：找不到这条反馈（不用提示，从本地记录里删掉即可） |
 | `unknown_counter` | 422 | 不提示用户。这是开发错误：计数器没在后台登记 |
 | `bad_request` | 400 | 不提示用户。这是开发错误：请求格式不对 |
 | `app_unknown` | 401 | 不提示用户。这是开发错误：app_key 填错了 |
@@ -429,3 +632,48 @@ fingerprint = hex( sha256( fingerprint_salt + ":" + 机器唯一标识 ) )
 6. **新增错误码**：`trial_used`、`trial_unavailable`、`app_unknown`、`app_disabled`、`activation_paused`、`version_blocked`、`bad_request`、`unknown_counter`、`internal`。
 7. **`dry_run`**：响应不含 `token` 和 `device_id`，并带 `"dry_run": true`。
 8. **`/quota`**（下载额度，第三阶段）：尚未开放，接口会在 T3 补充到本文档。
+
+**v1.1 新增**（详细原因见 [DESIGN.md 第 17 节](DESIGN.md)）。不带 `caps` 的旧版软件拿到的 `/config` 和原来一样，下面只有第 1 条会影响旧版软件：
+
+1. **最低支持版本会真正拦截**：请求带了 `app_version` 且低于后台的「最低支持版本」时，`/activate`、`/trial`、`/refresh`、`/unbind` 返回 `version_blocked`（以前只有黑名单里的版本才会被拦）。
+2. **`/config`**：新增参数 `caps`、`app_version`；入口新增 `placements`、`sort`、`action`、`qrcode`，`url` 只在 `open_url` 时才有；新增 `notices`、`platforms`、`agreement`；`update` 新增 `mode`。
+3. **新增接口**：`GET /help`、`POST /feedback`、`GET /feedback/{id}`、`GET /update/{target}/{arch}/{current_version}`、`GET /api/files/{sha256}.{ext}`。
+4. **新增错误码**：`feedback_invalid`、`not_found`。
+5. **与需求说明的差异**：查看反馈时 secret 放在请求头 `X-Feedback-Secret`，不放在网址里。
+6. **Rust SDK**：`Link.url` 改为 `Option<String>`（**升级 SDK 后需要改一处代码**）；新增 `config_caps`、`app_version`、`refresh_config`、`help`、`submit_feedback`、`feedback`。
+
+---
+
+## 10. 内容与运营功能怎么接（推荐做法）
+
+**入口**（4.6）
+- 每个位置（用户中心、帮助页、激活弹窗、侧栏、关于页）用 `cfg.links_at(位置)` 取入口，按顺序画成按钮。文字只用 `label`。
+- 点击：`open_url` 用系统浏览器打开；`qrcode` 在软件内弹窗显示二维码（标题、图片、可复制的文字和「复制」按钮、提示语）；`copy` 直接复制 `qrcode.copy_text` 并提示「已复制」。
+- 二维码图片校验 sha256，不一致就不显示二维码。
+- 用户点了入口可以用 `/events` 的 `link_click` 计数器上报（维度 `kind`、`scope`）。
+
+**帮助**（4.9）
+- 侧栏「帮助」打开后调用 `help()`；`groups` 为空时隐藏「帮助」入口。顶部按分组切换，每组按步骤显示。
+- 帮助页底部显示位置为 `help` 的入口（如交流群、联系客服）。
+
+**反馈**（4.10）
+- 弹窗选类型、写内容、留联系方式（可选），勾选「附上出错的链接」时才带 `context.link`。
+- 提交成功后把 `id` 和 `secret` 存在本地，「反馈记录」里逐条用 `feedback(id, secret)` 查看状态和回复。
+
+**更新**（4.11）
+- 启动时和每 6 小时检查一次。按 `mode` 处理：`silent` 只在设置页显示，`prompt` 弹窗可稍后或跳过此版本，`forced` 全屏提示只能更新。
+- 续期遇到 `version_blocked` 时，保留本地令牌，直接进入强制更新界面。
+- 设置页的「有新版本 x.y.z」可以直接用 `/config` 的 `update`，不用下载安装包。
+
+**公告**（4.6 `notices`）
+- `banner` 显示在主界面顶部；`modal` 启动时弹出，每个 `id` 只弹一次。
+- `dismissible` 为真时用户可以关掉，关掉后同一 `id` 不再显示（本地记录）。
+- 配置有缓存，所以要自己按 `starts_at`、`ends_at` 判断此刻是否显示（SDK 的 `Notice::active_at`）。
+
+**平台维护**（4.6 `platforms`）
+- 用户粘贴某个平台的链接时先看 `cfg.platform(分类)`：`maintenance` 直接提示 `message`，不发起解析；`degraded` 照常解析，但提示「可能不稳定」。
+- 解析失败时调用一次 `refresh_config()`，尽快拿到最新的维护状态。
+
+**用户协议**（4.6 `agreement`）
+- 第一次启动、或 `agreement.version` 比本机记录的大时，弹出同意窗口：显示 `title`、`summary`，以及打开 `terms`、`privacy` 入口（位置 `about`）的按钮。用户点「同意」后记下版本号；不同意就退出软件。
+- 同意时用 `/events` 上报计数器 `agreement`（维度 `version`），后台能看到各版本的同意人数。

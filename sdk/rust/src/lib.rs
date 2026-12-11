@@ -19,7 +19,7 @@
 //! - [`entitlement`]：根据权益列表判断某个分类是否可用（`all` 覆盖全部分类）
 //! - [`token`]：授权令牌（PASETO v4.public）验签
 //! - [`license`]：离线判断：离线宽限、防时钟回拨
-//! - [`client`]：联网激活、续期、解绑、会员状态、获取链接，以及本地状态保存
+//! - [`client`]：联网激活、续期、解绑、会员状态、入口与公告等配置、帮助教程、用户反馈，以及本地状态保存
 //! - [`fingerprint`]：机器指纹
 //! - [`storage`]：系统钥匙串 + 加密文件
 
@@ -34,7 +34,9 @@ pub mod storage;
 pub mod token;
 
 pub use client::{
-    Activation, Client, ClientBuilder, DeviceInfo, RemoteConfig, Status, UnbindResult,
+    Activation, Agreement, Client, ClientBuilder, DeviceInfo, FeedbackContext, FeedbackReply,
+    FeedbackTicket, FeedbackView, HelpContent, HelpGroup, HelpStep, Image, Link, NewFeedback,
+    Notice, NoticeEntry, PlatformStatus, QrCode, RemoteConfig, Status, UnbindResult, Update,
 };
 pub use entitlement::{Entitlement, Entitlements};
 pub use error::{ApiError, Error};

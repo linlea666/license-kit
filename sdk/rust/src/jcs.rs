@@ -129,6 +129,23 @@ mod tests {
         assert!(!verify_config(&[key], &data), "tampered config verified");
     }
 
+    #[test]
+    fn help_vector() {
+        let v = vectors();
+        let key = PublicKey::from_base64("k1", v["key"]["public_key"].as_str().unwrap()).unwrap();
+        let mut data = v["help"]["data"].clone();
+        let mut body = data.as_object().unwrap().clone();
+        body.remove("signature");
+        assert_eq!(
+            canonicalize(&Value::Object(body)).unwrap(),
+            v["help"]["canonical"].as_str().unwrap()
+        );
+        assert!(verify_config(std::slice::from_ref(&key), &data));
+        data["groups"][0]["steps"][0]["image"]["url"] =
+            Value::from("https://evil.example.com/x.png");
+        assert!(!verify_config(&[key], &data), "tampered help verified");
+    }
+
     // RFC 8785 第 3.2.2、3.2.3 节的示例
     #[test]
     fn rfc8785_examples() {

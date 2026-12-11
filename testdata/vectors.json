@@ -49,6 +49,47 @@
     },
     "note": "去掉 data.signature 后按 RFC 8785（JCS）规范化应得到 canonical；signature 是对 canonical 的 Ed25519 签名（base64url，无填充）。"
   },
+  "help": {
+    "canonical": "{\"groups\":[{\"id\":\"douyin\",\"scope\":\"douyin\",\"steps\":[{\"body\":\"在抖音里打开要下载的视频或图文\\n点右侧的箭头图标\",\"image\":{\"height\":1334,\"sha256\":\"3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f\",\"url\":\"https://license.example.com/api/files/3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f.png\",\"width\":750},\"title\":\"打开作品，点「分享」\"},{\"body\":\"复制后回到软件，会自动识别\",\"image\":null,\"title\":\"点「复制链接」\"}],\"title\":\"抖音\"},{\"id\":\"faq\",\"scope\":null,\"steps\":[],\"title\":\"常见问题\"}],\"iat\":1796900000,\"kid\":\"k1\",\"ttl\":21600,\"version\":12}",
+    "data": {
+      "groups": [
+        {
+          "id": "douyin",
+          "scope": "douyin",
+          "steps": [
+            {
+              "body": "在抖音里打开要下载的视频或图文\n点右侧的箭头图标",
+              "image": {
+                "height": 1334,
+                "sha256": "3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f",
+                "url": "https://license.example.com/api/files/3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f3f.png",
+                "width": 750
+              },
+              "title": "打开作品，点「分享」"
+            },
+            {
+              "body": "复制后回到软件，会自动识别",
+              "image": null,
+              "title": "点「复制链接」"
+            }
+          ],
+          "title": "抖音"
+        },
+        {
+          "id": "faq",
+          "scope": null,
+          "steps": [],
+          "title": "常见问题"
+        }
+      ],
+      "iat": 1796900000,
+      "kid": "k1",
+      "signature": "Njed1OefOzHAzIW7eVFkRXwzNvbok4l0JBsnKh4I8SMkv1s3olXwi0gx93fEi0NJElGufrcBIRR3dPR8kfVTCw",
+      "ttl": 21600,
+      "version": 12
+    },
+    "note": "/help 的响应，验签方法与 config 完全相同。改动任何一步的文字或图片地址都必须验签失败。"
+  },
   "key": {
     "kid": "k1",
     "public_key": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",

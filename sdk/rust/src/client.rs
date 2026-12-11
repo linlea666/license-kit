@@ -117,26 +117,134 @@ pub struct Status {
     pub server_time: i64,
 }
 
+/// 平台下发的图片。下载后必须校验 sha256，不一致就不显示（地址和 sha256 都在签名范围内）。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Image {
+    pub url: String,
+    pub width: i64,
+    pub height: i64,
+    pub sha256: String,
+}
+
+/// 入口点击后弹窗的内容（`action` 为 `qrcode` 或 `copy` 时）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct QrCode {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub image: Option<Image>,
+    /// 可复制的文字，如微信号
+    #[serde(default)]
+    pub copy_text: Option<String>,
+    /// 可复制文字的名称，如「微信号」
+    #[serde(default)]
+    pub copy_label: Option<String>,
+    #[serde(default)]
+    pub hint: Option<String>,
+}
+
+fn open_url() -> String {
+    "open_url".into()
+}
+
+/// 一个入口（按钮）。`kind`、`action`、`placements` 都是字符串：遇到不认识的取值时忽略这个入口即可，不要报错。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Link {
+    /// 用途：purchase、renew、support、faq、agent、community、website、tutorial、terms、privacy，或后台自定义的类型
     pub kind: String,
     #[serde(default)]
     pub scope: Option<String>,
-    pub url: String,
+    /// `action` 为 `open_url` 时有值
+    #[serde(default)]
+    pub url: Option<String>,
     #[serde(default)]
     pub label: Option<String>,
     #[serde(default)]
     pub note: Option<String>,
+    /// 显示位置：user_center、help、activation、sidebar、about……为空表示只供业务逻辑使用
+    #[serde(default)]
+    pub placements: Vec<String>,
+    /// 同一位置内的排序，小的在前
+    #[serde(default)]
+    pub sort: i64,
+    /// open_url（系统浏览器打开 url）、qrcode（弹窗显示二维码）、copy（复制 qrcode.copy_text）
+    #[serde(default = "open_url")]
+    pub action: String,
+    #[serde(default)]
+    pub qrcode: Option<QrCode>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct Update {
     pub latest: String,
     pub min_supported: String,
+    #[serde(default)]
     pub url: String,
+    /// silent / prompt / forced；用了版本发布的产品才有
+    #[serde(default)]
+    pub mode: Option<String>,
 }
 
-/// `/config`：已验签的获取链接等配置。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct NoticeEntry {
+    pub label: String,
+    pub action: String,
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// 公告。客户端按 `id` 记住「已关闭」「已弹过」。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Notice {
+    pub id: String,
+    /// info / warning / critical
+    pub level: String,
+    pub title: String,
+    pub content: String,
+    /// banner（通知条）/ modal（启动弹窗，每个 id 只弹一次）
+    pub placement: String,
+    #[serde(default)]
+    pub dismissible: bool,
+    #[serde(default)]
+    pub starts_at: Option<i64>,
+    #[serde(default)]
+    pub ends_at: Option<i64>,
+    /// 版本范围，如 ">=0.1.0 <0.2.0"；服务端已按请求里的 app_version 过滤过
+    #[serde(default)]
+    pub versions: Option<String>,
+    #[serde(default)]
+    pub entry: Option<NoticeEntry>,
+}
+
+impl Notice {
+    /// 此刻是否应该显示（配置有缓存，所以要自己看开始和结束时间）。
+    pub fn active_at(&self, now: i64) -> bool {
+        self.starts_at.map_or(true, |t| t <= now) && self.ends_at.map_or(true, |t| now < t)
+    }
+}
+
+/// 某个平台（分类）的维护状态。不在列表里的平台都是正常的。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct PlatformStatus {
+    pub scope: String,
+    /// degraded（可能不稳定，只提示）/ maintenance（维护中，不要发起解析）
+    pub status: String,
+    #[serde(default)]
+    pub message: Option<String>,
+    /// 预计恢复时间，只用于显示
+    #[serde(default)]
+    pub until: Option<i64>,
+}
+
+/// 用户协议。`version` 比本机记录的大时，弹出同意窗口。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Agreement {
+    pub version: i64,
+    pub title: String,
+    pub summary: String,
+}
+
+/// `/config`：已验签的入口、更新提示、公告、平台维护状态和协议版本。
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 pub struct RemoteConfig {
     pub links: Vec<Link>,
@@ -145,6 +253,109 @@ pub struct RemoteConfig {
     pub kid: String,
     #[serde(default)]
     pub update: Option<Update>,
+    /// 需要在 `config_caps` 里声明 notices
+    #[serde(default)]
+    pub notices: Vec<Notice>,
+    /// 需要在 `config_caps` 里声明 platforms
+    #[serde(default)]
+    pub platforms: Vec<PlatformStatus>,
+    #[serde(default)]
+    pub agreement: Option<Agreement>,
+}
+
+impl RemoteConfig {
+    /// 某个位置要显示的入口，已按 sort 排好。
+    pub fn links_at(&self, placement: &str) -> Vec<&Link> {
+        let mut v: Vec<&Link> = self
+            .links
+            .iter()
+            .filter(|l| l.placements.iter().any(|p| p == placement))
+            .collect();
+        v.sort_by_key(|l| l.sort);
+        v
+    }
+
+    /// 某个平台的维护状态；正常时返回 None。
+    pub fn platform(&self, scope: &str) -> Option<&PlatformStatus> {
+        self.platforms.iter().find(|p| p.scope == scope)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HelpStep {
+    pub title: String,
+    pub body: String,
+    #[serde(default)]
+    pub image: Option<Image>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HelpGroup {
+    pub id: String,
+    pub title: String,
+    /// 关联的分类，如 douyin，用来显示平台图标
+    #[serde(default)]
+    pub scope: Option<String>,
+    pub steps: Vec<HelpStep>,
+}
+
+/// `/help`：已验签的帮助教程。`groups` 为空时隐藏「帮助」入口。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct HelpContent {
+    pub version: i64,
+    pub groups: Vec<HelpGroup>,
+    pub ttl: i64,
+    pub iat: i64,
+    pub kid: String,
+}
+
+/// 反馈的上下文。只有用户主动勾选「附上出错的链接」时才填 `link`。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct FeedbackContext {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
+}
+
+/// 要提交的反馈。`category`：parse_fail、download_fail、suggestion、license、other。
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct NewFeedback {
+    pub category: String,
+    /// 1~1000 字
+    pub content: String,
+    /// 联系方式（可选，≤ 100 字）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<FeedbackContext>,
+    pub app_version: String,
+}
+
+/// 提交成功后的凭据。`secret` 只返回这一次，请保存在本地，凭它查看回复。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct FeedbackTicket {
+    pub id: String,
+    pub secret: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct FeedbackReply {
+    pub content: String,
+    pub created_at: i64,
+}
+
+/// 反馈的处理状态。`status`：new、processing、replied、closed。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct FeedbackView {
+    pub id: String,
+    pub category: String,
+    pub content: String,
+    pub created_at: i64,
+    pub status: String,
+    pub replies: Vec<FeedbackReply>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -169,6 +380,14 @@ struct State {
     keys: Vec<StoredKey>,
     fingerprint: Option<FingerprintRecord>,
     config: Option<CachedConfig>,
+    help: Option<CachedConfig>,
+}
+
+/// 需要验签和缓存的内容：/config 和 /help 各存一份。
+#[derive(Clone, Copy)]
+enum Signed {
+    Config,
+    Help,
 }
 
 type Clock = Box<dyn Fn() -> i64 + Send + Sync>;
@@ -183,6 +402,8 @@ pub struct Client {
     state: Mutex<State>,
     fingerprint: String,
     clock: Clock,
+    caps: Vec<String>,
+    app_version: Option<String>,
 }
 
 pub struct ClientBuilder {
@@ -195,6 +416,8 @@ pub struct ClientBuilder {
     components: Option<Vec<String>>,
     clock: Option<Clock>,
     timeout: Duration,
+    caps: Vec<String>,
+    app_version: Option<String>,
 }
 
 impl ClientBuilder {
@@ -231,6 +454,17 @@ impl ClientBuilder {
     }
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
+        self
+    }
+    /// 声明软件支持的配置能力，`config()` 会带上 `caps` 参数：
+    /// placements（按位置显示入口）、qrcode、copy（入口的动作）、notices（公告）、platforms（平台维护状态）。
+    pub fn config_caps(mut self, caps: &[&str]) -> Self {
+        self.caps = caps.iter().map(|c| c.to_string()).collect();
+        self
+    }
+    /// 软件当前版本。`config()` 会带上它，服务端据此过滤公告、计算更新提示方式。
+    pub fn app_version(mut self, version: &str) -> Self {
+        self.app_version = Some(version.to_string());
         self
     }
 
@@ -273,6 +507,8 @@ impl ClientBuilder {
             state: Mutex::new(state),
             fingerprint: fp,
             clock: self.clock.unwrap_or_else(|| Box::new(system_now)),
+            caps: self.caps,
+            app_version: self.app_version,
         };
         if changed {
             client.persist()?;
@@ -309,6 +545,8 @@ impl Client {
             components: None,
             clock: None,
             timeout: Duration::from_secs(15),
+            caps: Vec::new(),
+            app_version: None,
         }
     }
 
@@ -415,6 +653,17 @@ impl Client {
         body: Option<Value>,
         bearer: Option<&str>,
     ) -> Result<T, Error> {
+        self.send_with(method, path, body, bearer, &[]).await
+    }
+
+    async fn send_with<T: DeserializeOwned>(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        body: Option<Value>,
+        bearer: Option<&str>,
+        headers: &[(&str, &str)],
+    ) -> Result<T, Error> {
         let mut offset = 0i64;
         for attempt in 0..2 {
             let mut req = self
@@ -423,6 +672,9 @@ impl Client {
                 .header("X-App-Key", &self.app_key);
             if let Some(b) = bearer {
                 req = req.bearer_auth(b);
+            }
+            for (k, v) in headers {
+                req = req.header(*k, *v);
             }
             if let Some(mut b) = body.clone() {
                 b["ts"] = json!(self.now() + offset);
@@ -618,23 +870,64 @@ impl Client {
         self.persist()
     }
 
-    /// 获取链接等配置。只返回验签通过的内容；在 ttl 内直接用缓存，拉取失败时退回上一份验签通过的缓存。
+    /// 获取入口、更新提示、公告等配置。只返回验签通过的内容；在 ttl 内直接用缓存，拉取失败时退回上一份验签通过的缓存。
+    /// 用 [`ClientBuilder::config_caps`] 声明的能力和 [`ClientBuilder::app_version`] 会自动带上。
     pub async fn config(&self, locale: &str, channel: &str) -> Result<RemoteConfig, Error> {
-        let query = format!(
+        let data = self
+            .signed(Signed::Config, self.config_query(locale, channel), false)
+            .await?;
+        parse(&data)
+    }
+
+    /// 忽略缓存，立即重新拉取配置（比如解析失败时，尽快拿到平台维护状态）。
+    pub async fn refresh_config(&self, locale: &str, channel: &str) -> Result<RemoteConfig, Error> {
+        let data = self
+            .signed(Signed::Config, self.config_query(locale, channel), true)
+            .await?;
+        parse(&data)
+    }
+
+    fn config_query(&self, locale: &str, channel: &str) -> String {
+        let mut q = format!(
             "/config?locale={}&channel={}",
             urlencode(locale),
             urlencode(channel)
         );
-        let cached = self
-            .state
-            .lock()
-            .unwrap()
-            .config
-            .clone()
-            .filter(|c| c.query == query);
+        if let Some(v) = &self.app_version {
+            q += &format!("&app_version={}", urlencode(v));
+        }
+        if !self.caps.is_empty() {
+            let caps: Vec<String> = self.caps.iter().map(|c| urlencode(c)).collect();
+            q += &format!("&caps={}", caps.join(","));
+        }
+        q
+    }
+
+    /// 帮助教程（未激活也能看）。只返回验签通过的内容；ttl 内用缓存，拉取失败时退回上一份缓存。
+    /// 图片由调用方自己下载，并校验 `sha256`。
+    pub async fn help(&self, locale: &str) -> Result<HelpContent, Error> {
+        let data = self
+            .signed(
+                Signed::Help,
+                format!("/help?locale={}", urlencode(locale)),
+                false,
+            )
+            .await?;
+        parse(&data)
+    }
+
+    async fn signed(&self, kind: Signed, query: String, force: bool) -> Result<Value, Error> {
+        let cached = {
+            let st = self.state.lock().unwrap();
+            match kind {
+                Signed::Config => st.config.clone(),
+                Signed::Help => st.help.clone(),
+            }
+        }
+        .filter(|c| c.query == query);
         if let Some(c) = &cached {
-            if self.now() < c.fetched_at + c.data["ttl"].as_i64().unwrap_or(0) {
-                return parse_config(&c.data);
+            if !force && self.now() < c.fetched_at + c.data["ttl"].as_i64().unwrap_or(0) {
+                return Ok(c.data.clone());
             }
         }
         let fetched = async {
@@ -651,19 +944,50 @@ impl Client {
         .await;
         match fetched {
             Ok(data) => {
-                self.state.lock().unwrap().config = Some(CachedConfig {
+                let entry = Some(CachedConfig {
                     query,
                     fetched_at: self.now(),
                     data: data.clone(),
                 });
+                {
+                    let mut st = self.state.lock().unwrap();
+                    match kind {
+                        Signed::Config => st.config = entry,
+                        Signed::Help => st.help = entry,
+                    }
+                }
                 self.persist()?;
-                parse_config(&data)
+                Ok(data)
             }
             Err(e) => match cached {
-                Some(c) if e.is_transient() => parse_config(&c.data),
+                Some(c) if e.is_transient() => Ok(c.data),
                 _ => Err(e),
             },
         }
+    }
+
+    /// 提交反馈。已激活时自动带上令牌，后台能看到这台设备的权益。返回的 `secret` 请保存在本地。
+    pub async fn submit_feedback(&self, fb: &NewFeedback) -> Result<FeedbackTicket, Error> {
+        let mut body = serde_json::to_value(fb).expect("feedback serializes");
+        body["fingerprint"] = json!(self.fingerprint);
+        body["os"] = json!(fingerprint::os_version());
+        if let Some(tok) = self.state.lock().unwrap().token.clone() {
+            body["token"] = json!(tok);
+        }
+        self.send(reqwest::Method::POST, "/feedback", Some(body), None)
+            .await
+    }
+
+    /// 查看一条反馈的处理状态和回复。id 或 secret 不对时返回 `not_found`。
+    pub async fn feedback(&self, id: &str, secret: &str) -> Result<FeedbackView, Error> {
+        self.send_with(
+            reqwest::Method::GET,
+            &format!("/feedback/{}", urlencode(id)),
+            None,
+            None,
+            &[("X-Feedback-Secret", secret)],
+        )
+        .await
     }
 
     /// 在后台定时续期：到 refresh_after 时续期，失败 10 分钟后重试。需要在 tokio 运行时里调用。
@@ -691,7 +1015,7 @@ impl Client {
     }
 }
 
-fn parse_config(data: &Value) -> Result<RemoteConfig, Error> {
+fn parse<T: DeserializeOwned>(data: &Value) -> Result<T, Error> {
     serde_json::from_value(data.clone()).map_err(|e| Error::Protocol(e.to_string()))
 }
 
@@ -897,6 +1221,75 @@ mod tests {
         let second = make(three("disk-2"));
         assert_eq!(second.fingerprint(), first.fingerprint());
         assert!(second.allows("douyin"));
+    }
+
+    #[test]
+    fn config_formats() {
+        // 旧服务端（或没声明 caps）的格式：url 必有，没有新字段
+        let old: RemoteConfig = parse(&json!({
+            "links": [{ "kind": "purchase", "scope": "douyin", "url": "https://shop", "label": "购买" }],
+            "ttl": 21600, "iat": IAT, "kid": "k1",
+            "update": { "latest": "0.4.0", "min_supported": "0.3.0", "url": "https://dl" }
+        }))
+        .unwrap();
+        assert_eq!(old.links[0].action, "open_url");
+        assert_eq!(old.links[0].url.as_deref(), Some("https://shop"));
+        assert!(
+            old.notices.is_empty() && old.agreement.is_none() && old.update.unwrap().mode.is_none()
+        );
+
+        // 新格式：位置、二维码、公告、平台维护、协议；不认识的字段和取值不报错
+        let cfg: RemoteConfig = parse(&json!({
+            "links": [
+                { "kind": "community", "url": "https://qq", "label": "QQ 群", "placements": ["help"], "sort": 2, "action": "open_url" },
+                { "kind": "community", "url": "https://wx", "label": "微信群", "placements": ["help", "future_place"], "sort": 1, "action": "open_url" },
+                { "kind": "support", "label": "联系客服", "placements": ["user_center"], "action": "qrcode",
+                  "qrcode": { "title": "扫码添加", "copy_text": "kefu", "copy_label": "微信号",
+                              "image": { "url": "https://x/a.png", "width": 430, "height": 430, "sha256": "ab" } } },
+                { "kind": "brand_new", "label": "新东西", "action": "teleport", "something": 1 }
+            ],
+            "ttl": 600, "iat": IAT, "kid": "k1",
+            "notices": [{ "id": "n_1", "level": "warning", "title": "维护", "content": "今晚恢复", "placement": "banner",
+                          "dismissible": true, "ends_at": IAT + 10 }],
+            "platforms": [{ "scope": "douyin", "status": "maintenance", "message": "维护中" }],
+            "agreement": { "version": 3, "title": "协议", "summary": "摘要" },
+            "update": { "latest": "0.4.0", "min_supported": "0.3.0", "url": "", "mode": "forced" }
+        }))
+        .unwrap();
+        let help: Vec<_> = cfg
+            .links_at("help")
+            .iter()
+            .map(|l| l.label.clone().unwrap())
+            .collect();
+        assert_eq!(help, ["微信群", "QQ 群"]);
+        let sup = cfg.links_at("user_center")[0];
+        assert!(
+            sup.url.is_none() && sup.qrcode.as_ref().unwrap().image.as_ref().unwrap().width == 430
+        );
+        assert!(cfg.notices[0].active_at(IAT) && !cfg.notices[0].active_at(IAT + 10));
+        assert_eq!(cfg.platform("douyin").unwrap().status, "maintenance");
+        assert!(cfg.platform("weibo").is_none());
+        assert_eq!(cfg.agreement.unwrap().version, 3);
+    }
+
+    #[test]
+    fn config_query_carries_caps_and_version() {
+        let f = fixture();
+        assert_eq!(
+            f.client.config_query("zh-CN", ""),
+            "/config?locale=zh-CN&channel="
+        );
+        let c = Client::builder("http://127.0.0.1:9", "ak_test")
+            .storage(Box::new(MemoryStorage::default()))
+            .machine_components(vec!["m".into()])
+            .config_caps(&["placements", "qrcode", "notices"])
+            .app_version("0.3.0")
+            .build()
+            .unwrap();
+        assert_eq!(
+            c.config_query("zh-CN", "taobao"),
+            "/config?locale=zh-CN&channel=taobao&app_version=0.3.0&caps=placements,qrcode,notices"
+        );
     }
 
     #[tokio::test]

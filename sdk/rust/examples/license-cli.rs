@@ -1,4 +1,4 @@
-//! 命令行示例：演示用 SDK 完成激活、离线校验、续期、会员状态、获取链接、解绑。
+//! 命令行示例：演示用 SDK 完成激活、离线校验、续期、会员状态、入口与公告等配置、帮助教程、用户反馈、解绑。
 //!
 //! 环境变量（都可以从后台「接入信息」里复制）：
 //!   LP_API          接口地址，如 https://license.example.com/api/client/v1
@@ -11,11 +11,12 @@
 //!
 //! 用法：cargo run --example license-cli -- <命令>
 //!   fingerprint | activate <激活码> [--dry-run] | trial | check | refresh | status | config [locale] [channel] | unbind
+//!   help [locale] | feedback <类型> <内容> [联系方式] | feedback-view <id> <secret>
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use license_sdk::storage::{default_storage, FileStorage};
-use license_sdk::{Blocked, Client, DeviceInfo, Error, LicenseState};
+use license_sdk::{Blocked, Client, DeviceInfo, Error, LicenseState, NewFeedback};
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| {
@@ -76,6 +77,8 @@ fn build() -> Result<Client, Error> {
         };
     Client::builder(&env("LP_API"), &app_key)
         .fingerprint_salt(&salt)
+        .config_caps(&["placements", "qrcode", "copy", "notices", "platforms"])
+        .app_version("0.3.0")
         .public_key(&kid, &key)
         .storage(storage)
         .clock(move || {
@@ -217,13 +220,104 @@ async fn main() {
                 .unwrap_or_else(|e| fail(e));
             println!("配置已验签（kid {}，缓存 {} 秒）", cfg.kid, cfg.ttl);
             for l in &cfg.links {
+                let target = match l.action.as_str() {
+                    "open_url" => l.url.clone().unwrap_or_default(),
+                    _ => {
+                        let q = l.qrcode.clone().unwrap_or_default();
+                        format!(
+                            "{}：{} 二维码 {}",
+                            q.copy_label.unwrap_or_default(),
+                            q.copy_text.unwrap_or_default(),
+                            q.image.map(|i| i.url).unwrap_or_default()
+                        )
+                    }
+                };
                 println!(
-                    "  [{}] {} {} {}",
+                    "  [{}] {} {} {} 位置 {:?} → {}",
                     l.kind,
                     l.scope.as_deref().unwrap_or("通用"),
                     l.label.as_deref().unwrap_or(""),
-                    l.url
+                    l.action,
+                    l.placements,
+                    target
                 );
+            }
+            if let Some(u) = &cfg.update {
+                println!(
+                    "  更新：最新 {}，最低支持 {}，提示方式 {}",
+                    u.latest,
+                    u.min_supported,
+                    u.mode.as_deref().unwrap_or("-")
+                );
+            }
+            for n in &cfg.notices {
+                println!("  公告 [{}] {}：{}", n.level, n.title, n.content);
+            }
+            for p in &cfg.platforms {
+                println!(
+                    "  平台 {} {}：{}",
+                    p.scope,
+                    p.status,
+                    p.message.as_deref().unwrap_or("")
+                );
+            }
+            if let Some(a) = &cfg.agreement {
+                println!("  协议 第 {} 版：{}", a.version, a.title);
+            }
+        }
+        Some("help") => {
+            let locale = args.get(1).map(String::as_str).unwrap_or("zh-CN");
+            let h = client.help(locale).await.unwrap_or_else(|e| fail(e));
+            println!("帮助已验签：第 {} 版，{} 个分组", h.version, h.groups.len());
+            for g in &h.groups {
+                println!("  {}（{}）", g.title, g.id);
+                for (i, s) in g.steps.iter().enumerate() {
+                    println!(
+                        "    第 {} 步 {}{}",
+                        i + 1,
+                        s.title,
+                        s.image
+                            .as_ref()
+                            .map(|im| format!(
+                                " [图 {}×{} sha256 {}…]",
+                                im.width,
+                                im.height,
+                                &im.sha256[..12]
+                            ))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+        }
+        Some("feedback") => {
+            let (Some(category), Some(content)) = (args.get(1), args.get(2)) else {
+                eprintln!("用法：feedback <parse_fail|download_fail|suggestion|license|other> <内容> [联系方式]");
+                std::process::exit(2)
+            };
+            let t = client
+                .submit_feedback(&NewFeedback {
+                    category: category.clone(),
+                    content: content.clone(),
+                    contact: args.get(3).cloned(),
+                    context: None,
+                    app_version: "0.3.0".into(),
+                })
+                .await
+                .unwrap_or_else(|e| fail(e));
+            println!("反馈已提交\nid：{}\nsecret：{}", t.id, t.secret);
+        }
+        Some("feedback-view") => {
+            let (Some(id), Some(secret)) = (args.get(1), args.get(2)) else {
+                eprintln!("用法：feedback-view <id> <secret>");
+                std::process::exit(2)
+            };
+            let v = client
+                .feedback(id, secret)
+                .await
+                .unwrap_or_else(|e| fail(e));
+            println!("状态：{}（{}）", v.status, v.content);
+            for r in &v.replies {
+                println!("  回复 {}：{}", fmt_time(r.created_at), r.content);
             }
         }
         Some("unbind") => {
@@ -235,7 +329,7 @@ async fn main() {
             print_state(&client);
         }
         _ => {
-            eprintln!("用法：license-cli fingerprint | activate <激活码> [--dry-run] | trial | check | refresh | status | config [locale] [channel] | unbind");
+            eprintln!("用法：license-cli fingerprint | activate <激活码> [--dry-run] | trial | check | refresh | status | config [locale] [channel] | unbind | help [locale] | feedback <类型> <内容> [联系方式] | feedback-view <id> <secret>");
             std::process::exit(2)
         }
     }
