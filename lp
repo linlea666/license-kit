@@ -214,7 +214,9 @@ cmd_install() {
 	wait_healthy || { compose ps; fail '服务没能在 2 分钟内启动，查看日志：lp logs'; }
 	ln -sf "$LP_HOME/lp" /usr/local/bin/lp
 	local init
-	init=$(compose exec -T api /api admin init)
+	init=$(compose exec -T api /api admin init </dev/null)
+	say '先做一次备份'
+	backup_now >/dev/null || warn '首次备份失败，请稍后运行 lp doctor 检查'
 	say '安装完成'
 	echo
 	echo "  后台地址：$(access_url)"
@@ -235,7 +237,8 @@ cmd_install() {
 
 # ---------- 更新与回滚 ----------
 
-backup_now() { compose exec -T backup sh /scripts/backup.sh now; }
+# 容器里的命令一律不读标准输入：lp 被写进其他脚本时，不会把那个脚本后面的内容「吃掉」
+backup_now() { compose exec -T backup sh /scripts/backup.sh now "${1:-daily}" </dev/null; }
 
 apply_version() {
 	# apply_version <目标版本>：拉取镜像 → 备份 → 切换 → 健康检查，失败自动回到原版本
@@ -247,9 +250,12 @@ apply_version() {
 		return 0
 	fi
 	say "下载 $target"
-	LP_VERSION=$target compose pull -q api web || fail "下载 $target 失败，没有做任何改动"
+	# LP_TEST_SKIP_PULL=1 只用于演练「新版本启动失败、自动回滚」：使用本机已有的镜像，不去下载
+	if [[ "${LP_TEST_SKIP_PULL:-}" != 1 ]]; then
+		LP_VERSION=$target compose pull -q api web || fail "下载 $target 失败，没有做任何改动"
+	fi
 	say '更新前先备份数据库'
-	backup_now || fail '备份失败，为安全起见停止更新'
+	backup_now pre-update || fail '备份失败，为安全起见停止更新'
 	echo "$cur" >"$LP_HOME/state/previous_version"
 	env_set LP_VERSION "$target"
 	say "切换到 $target"
@@ -289,16 +295,16 @@ cmd_rollback() {
 
 cmd_restore() {
 	local file=${1:-} rel
-	[[ -n "$file" ]] || { ls -1t "$LP_HOME"/backups/daily/*.dump "$LP_HOME"/backups/weekly/*.dump 2>/dev/null | head -20; fail '用法：lp restore <备份文件>（上面是最近的备份）'; }
+	[[ -n "$file" ]] || { ls -1t "$LP_HOME"/backups/*/*.dump 2>/dev/null | head -20; fail '用法：lp restore <备份文件>（上面是最近的备份）'; }
 	file=$(readlink -f "$file")
 	[[ -f "$file" && "$file" == "$LP_HOME/backups/"* ]] || fail "备份文件必须在 $LP_HOME/backups/ 里"
 	rel=${file#"$LP_HOME/backups/"}
 	warn "将用 $rel 覆盖当前数据库。恢复前会先备份一次当前数据。"
 	confirm '确定要恢复吗？' || fail '已取消'
 	lock
-	backup_now || fail '备份当前数据失败，停止恢复'
+	backup_now pre-restore || fail '备份当前数据失败，停止恢复'
 	compose stop api web
-	compose exec -T backup pg_restore -h postgres -U lp -d lp --clean --if-exists --no-owner "/backups/$rel" \
+	compose exec -T backup pg_restore -h postgres -U lp -d lp --clean --if-exists --no-owner "/backups/$rel" </dev/null \
 		|| warn 'pg_restore 报告了一些警告（常见且无害，例如对象不存在）'
 	compose start api web
 	wait_healthy || fail '恢复后服务没能正常启动：lp logs api'
@@ -378,7 +384,7 @@ case "$cmd" in
 	backup) need_env; backup_now ;;
 	restore) need_env; cmd_restore "$@" ;;
 	doctor) cmd_doctor ;;
-	password) need_env; compose exec -T api /api admin reset-password "${1:-admin}" ;;
+	password) need_env; compose exec -T api /api admin reset-password "${1:-admin}" </dev/null ;;
 	monitoring)
 		need_env
 		case "${1:-}" in
