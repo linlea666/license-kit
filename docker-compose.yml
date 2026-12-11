@@ -77,7 +77,8 @@ services:
       LP_BACKUP_KEEP_DAILY: ${LP_BACKUP_KEEP_DAILY:-7}
       LP_BACKUP_KEEP_WEEKLY: ${LP_BACKUP_KEEP_WEEKLY:-4}
     volumes:
-      - ./backup.sh:/scripts/backup.sh:ro
+      # 挂载整个目录而不是单个文件：lp update 用 git 替换脚本后，容器里能看到新文件
+      - ./scripts:/scripts:ro
       - ./backups:/backups
     depends_on:
       postgres: { condition: service_healthy }
@@ -89,7 +90,7 @@ services:
     profiles: ["monitoring"]
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]
     volumes:
-      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./config:/etc/prometheus:ro
       - promdata:/prometheus
     ports:
       - "127.0.0.1:9091:9090"

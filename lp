@@ -210,7 +210,7 @@ cmd_install() {
 	say "下载程序镜像（版本 $(env_get LP_VERSION)）"
 	compose pull -q
 	say '启动服务'
-	compose up -d --remove-orphans
+	compose up -d --remove-orphans || true
 	wait_healthy || { compose ps; fail '服务没能在 2 分钟内启动，查看日志：lp logs'; }
 	ln -sf "$LP_HOME/lp" /usr/local/bin/lp
 	local init
@@ -242,11 +242,11 @@ backup_now() { compose exec -T backup sh /scripts/backup.sh now "${1:-daily}" </
 
 apply_version() {
 	# apply_version <目标版本>：拉取镜像 → 备份 → 切换 → 健康检查，失败自动回到原版本
-	local target=$1 cur
+	local target=$1 cur prev_saved=""
 	cur=$(env_get LP_VERSION)
 	if [[ "$target" == "$cur" ]]; then
 		say "已经是 $cur"
-		compose up -d --remove-orphans >/dev/null
+		compose up -d --remove-orphans >/dev/null || true
 		return 0
 	fi
 	say "下载 $target"
@@ -256,20 +256,29 @@ apply_version() {
 	fi
 	say '更新前先备份数据库'
 	backup_now pre-update || fail '备份失败，为安全起见停止更新'
-	echo "$cur" >"$LP_HOME/state/previous_version"
+	# 只把正常运行着的版本记为「上一个版本」，坏掉的版本不能成为回退目标
+	[[ -s "$LP_HOME/state/previous_version" ]] && prev_saved=$(cat "$LP_HOME/state/previous_version")
+	if [[ "$(container_health api)" == healthy ]]; then
+		echo "$cur" >"$LP_HOME/state/previous_version"
+	fi
 	env_set LP_VERSION "$target"
 	say "切换到 $target"
-	compose up -d --remove-orphans
+	# 新版本起不来时 compose 会返回错误；这里不能退出，必须继续走到健康检查和自动回滚
+	compose up -d --remove-orphans || true
 	if wait_healthy; then
+		compose up -d --force-recreate --no-deps backup >/dev/null 2>&1 || true
 		say "更新完成：$cur → $target，数据和设置都已保留"
 		return 0
 	fi
 	warn "$target 没能正常启动，自动回到 $cur"
 	compose logs --tail 50 api || true
 	env_set LP_VERSION "$cur"
-	compose up -d --remove-orphans
-	wait_healthy && fail "已回到 $cur，服务正常。新版本的问题请把上面的日志发给开发者" \
-		|| fail "回到 $cur 后服务仍未正常，请运行 lp doctor 和 lp logs 排查"
+	if [[ -n "$prev_saved" ]]; then echo "$prev_saved" >"$LP_HOME/state/previous_version"; else rm -f "$LP_HOME/state/previous_version"; fi
+	compose up -d --remove-orphans || true
+	if wait_healthy; then
+		fail "已回到 $cur，服务正常。新版本的问题请把上面的日志发给开发者"
+	fi
+	fail "回到 $cur 后服务仍未正常，请运行 lp doctor 和 lp logs 排查"
 }
 
 cmd_update() {
@@ -306,7 +315,7 @@ cmd_restore() {
 	compose stop api web
 	compose exec -T backup pg_restore -h postgres -U lp -d lp --clean --if-exists --no-owner "/backups/$rel" </dev/null \
 		|| warn 'pg_restore 报告了一些警告（常见且无害，例如对象不存在）'
-	compose start api web
+	compose start api web || true
 	wait_healthy || fail '恢复后服务没能正常启动：lp logs api'
 	say "已从 $rel 恢复"
 }
@@ -376,9 +385,9 @@ case "$cmd" in
 	__apply) apply_version "$1" ;; # 由 update 调用
 	status) cmd_status ;;
 	logs) need_env; compose logs -f --tail 200 "$@" ;;
-	start) need_env; compose up -d; wait_healthy && say '已启动' || fail '启动后没有通过健康检查：lp logs' ;;
+	start) need_env; compose up -d || true; wait_healthy && say '已启动' || fail '启动后没有通过健康检查：lp logs' ;;
 	stop) need_env; compose stop; say '已停止（数据保留）。再次启动：lp start' ;;
-	restart) need_env; compose restart; wait_healthy && say '已重启' || fail '重启后没有通过健康检查：lp logs' ;;
+	restart) need_env; compose restart || true; wait_healthy && say '已重启' || fail '重启后没有通过健康检查：lp logs' ;;
 	update) need_env; cmd_update "$@" ;;
 	rollback) need_env; cmd_rollback ;;
 	backup) need_env; backup_now ;;
