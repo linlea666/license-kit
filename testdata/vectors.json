@@ -1,0 +1,93 @@
+{
+  "_comment": "Go 服务端与各语言 SDK 共用的测试向量（激活码、令牌、配置签名）。修改算法时所有实现必须同步更新。",
+  "code": {
+    "valid": "DY30-7KQ4-M2XH-9TBC-W6P3",
+    "checksum_error": "DY30-7KQ4-M2XH-9TBC-W6PA",
+    "normalize": [
+      {
+        "input": "dy30 7kq4m2xh9tbcw6p3",
+        "output": "DY30-7KQ4-M2XH-9TBC-W6P3"
+      },
+      {
+        "input": "DY3O-7KQ4-M2XH-9TBC-W6P3",
+        "output": "DY30-7KQ4-M2XH-9TBC-W6P3"
+      }
+    ],
+    "format_error": [
+      "",
+      "abc",
+      "抖音码",
+      "DY30-UUUU-UUUU-UUUU-UUUU"
+    ]
+  },
+  "config": {
+    "canonical": "{\"iat\":1796900000,\"kid\":\"k1\",\"links\":[{\"kind\":\"purchase\",\"label\":\"获取抖音激活码\",\"note\":\"月卡 ¥19\",\"scope\":\"douyin\",\"url\":\"https://example.com/buy?a=1&b=2\"},{\"kind\":\"support\",\"label\":\"联系客服\",\"url\":\"https://example.com/help\"}],\"ttl\":21600,\"update\":{\"latest\":\"0.4.0\",\"min_supported\":\"0.3.0\",\"url\":\"https://example.com/download\"}}",
+    "data": {
+      "iat": 1796900000,
+      "kid": "k1",
+      "links": [
+        {
+          "kind": "purchase",
+          "label": "获取抖音激活码",
+          "note": "月卡 ¥19",
+          "scope": "douyin",
+          "url": "https://example.com/buy?a=1&b=2"
+        },
+        {
+          "kind": "support",
+          "label": "联系客服",
+          "url": "https://example.com/help"
+        }
+      ],
+      "signature": "2al8Fo8SjEpfRnrb85kQ7Gv-x0qEsd2Mq8j3qdRsMSfUQdXGf84xQk3dU7EiW6zF6OeSICabbtLhjsS6Nq6EBQ",
+      "ttl": 21600,
+      "update": {
+        "latest": "0.4.0",
+        "min_supported": "0.3.0",
+        "url": "https://example.com/download"
+      }
+    },
+    "note": "去掉 data.signature 后按 RFC 8785（JCS）规范化应得到 canonical；signature 是对 canonical 的 Ed25519 签名（base64url，无填充）。"
+  },
+  "key": {
+    "kid": "k1",
+    "public_key": "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=",
+    "seed_hex": "4242424242424242424242424242424242424242424242424242424242424242"
+  },
+  "token": {
+    "claims": {
+      "iss": "license.example.com",
+      "app": "ak_example",
+      "sub": "dev_example",
+      "fp": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+      "ent": [
+        {
+          "scope": "douyin",
+          "exp": 1799500000
+        },
+        {
+          "scope": "all",
+          "exp": 1797000000
+        }
+      ],
+      "iat": 1796900000,
+      "refresh_after": 1796943200,
+      "exp": 1797504800,
+      "grace_hours": 72,
+      "attrs": {
+        "watermark": false
+      },
+      "lim": [
+        {
+          "meter": "download",
+          "window": "day",
+          "limit": 300
+        }
+      ]
+    },
+    "footer": "{\"kid\":\"k1\"}",
+    "note": "用 key.public_key 验签 token 应成功并得到 claims；tampered_token 必须验签失败。时间字段是 Unix 秒整数。",
+    "tampered_token": "v4.public.eiJhcHAiOiJha19leGFtcGxlIiwiYXR0cnMiOnsid2F0ZXJtYXJrIjpmYWxzZX0sImVudCI6W3sic2NvcGUiOiJkb3V5aW4iLCJleHAiOjE3OTk1MDAwMDB9LHsic2NvcGUiOiJhbGwiLCJleHAiOjE3OTcwMDAwMDB9XSwiZXhwIjoxNzk3NTA0ODAwLCJmcCI6IjlmODZkMDgxODg0YzdkNjU5YTJmZWFhMGM1NWFkMDE1YTNiZjRmMWIyYjBiODIyY2QxNWQ2YzE1YjBmMDBhMDgiLCJncmFjZV9ob3VycyI6NzIsImlhdCI6MTc5NjkwMDAwMCwiaXNzIjoibGljZW5zZS5leGFtcGxlLmNvbSIsImxpbSI6W3sibWV0ZXIiOiJkb3dubG9hZCIsIndpbmRvdyI6ImRheSIsImxpbWl0IjozMDB9XSwicmVmcmVzaF9hZnRlciI6MTc5Njk0MzIwMCwic3ViIjoiZGV2X2V4YW1wbGUifWZ06tm11EB-3JHMiKeLG81v3WH7XKL1I3WMKSEx7QAg9xuDtRnL0YA9HXHhUbflR6R8N434oR821Izhg5FxVwQ.eyJraWQiOiJrMSJ9",
+    "token": "v4.public.eyJhcHAiOiJha19leGFtcGxlIiwiYXR0cnMiOnsid2F0ZXJtYXJrIjpmYWxzZX0sImVudCI6W3sic2NvcGUiOiJkb3V5aW4iLCJleHAiOjE3OTk1MDAwMDB9LHsic2NvcGUiOiJhbGwiLCJleHAiOjE3OTcwMDAwMDB9XSwiZXhwIjoxNzk3NTA0ODAwLCJmcCI6IjlmODZkMDgxODg0YzdkNjU5YTJmZWFhMGM1NWFkMDE1YTNiZjRmMWIyYjBiODIyY2QxNWQ2YzE1YjBmMDBhMDgiLCJncmFjZV9ob3VycyI6NzIsImlhdCI6MTc5NjkwMDAwMCwiaXNzIjoibGljZW5zZS5leGFtcGxlLmNvbSIsImxpbSI6W3sibWV0ZXIiOiJkb3dubG9hZCIsIndpbmRvdyI6ImRheSIsImxpbWl0IjozMDB9XSwicmVmcmVzaF9hZnRlciI6MTc5Njk0MzIwMCwic3ViIjoiZGV2X2V4YW1wbGUifWZ06tm11EB-3JHMiKeLG81v3WH7XKL1I3WMKSEx7QAg9xuDtRnL0YA9HXHhUbflR6R8N434oR821Izhg5FxVwQ.eyJraWQiOiJrMSJ9"
+  }
+}

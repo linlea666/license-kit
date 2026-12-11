@@ -1,0 +1,102 @@
+# 授权平台正式环境。由 install.sh 生成 .env 后用 lp 命令管理，一般不需要直接改这个文件。
+# 镜像由公开仓库 linlea666/license-kit 的 GitHub Actions 构建，版本号见 .env 里的 LP_VERSION。
+name: license-platform
+
+x-restart: &restart
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options: { max-size: "20m", max-file: "5" }
+
+services:
+  postgres:
+    <<: *restart
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: lp
+      POSTGRES_USER: lp
+      POSTGRES_PASSWORD: ${LP_DB_PASSWORD:?缺少 LP_DB_PASSWORD，请先运行 install.sh}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lp -d lp"]
+      interval: 5s
+      retries: 30
+
+  redis:
+    <<: *restart
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 30
+
+  api:
+    <<: *restart
+    image: ghcr.io/linlea666/license-kit-api:${LP_VERSION:?缺少 LP_VERSION}
+    env_file: .env
+    environment:
+      LP_DATABASE_URL: postgres://lp:${LP_DB_PASSWORD}@postgres:5432/lp?sslmode=disable
+      LP_REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    healthcheck:
+      test: ["CMD", "/api", "healthcheck"]
+      interval: 5s
+      retries: 12
+
+  # 入口：管理后台网页 + 接口转发 + 自动 HTTPS（Caddy）
+  web:
+    <<: *restart
+    image: ghcr.io/linlea666/license-kit-web:${LP_VERSION}
+    environment:
+      LP_SITE_ADDRESS: ${LP_SITE_ADDRESS:-:80}
+    ports:
+      - "${LP_HTTP_BIND:-80}:80"
+      - "${LP_HTTPS_BIND:-443}:443"
+    volumes:
+      - caddydata:/data
+      - caddyconfig:/config
+    depends_on:
+      api: { condition: service_healthy }
+
+  # 每天定时用 pg_dump 备份数据库到 ./backups（保留 7 份日备份、4 份周备份）
+  backup:
+    <<: *restart
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/scripts/backup.sh", "loop"]
+    environment:
+      PGPASSWORD: ${LP_DB_PASSWORD}
+      TZ: ${TZ:-Asia/Shanghai}
+      LP_BACKUP_TIME: ${LP_BACKUP_TIME:-03:30}
+      LP_BACKUP_KEEP_DAILY: ${LP_BACKUP_KEEP_DAILY:-7}
+      LP_BACKUP_KEEP_WEEKLY: ${LP_BACKUP_KEEP_WEEKLY:-4}
+    volumes:
+      - ./backup.sh:/scripts/backup.sh:ro
+      - ./backups:/backups
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  # 可选的监控：lp monitoring on 开启，只在本机 127.0.0.1:9091 可访问（用 SSH 隧道查看）
+  prometheus:
+    <<: *restart
+    image: prom/prometheus:v3.5.0
+    profiles: ["monitoring"]
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.retention.time=30d"]
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - promdata:/prometheus
+    ports:
+      - "127.0.0.1:9091:9090"
+
+volumes:
+  pgdata:
+  redisdata:
+  caddydata:
+  caddyconfig:
+  promdata:
