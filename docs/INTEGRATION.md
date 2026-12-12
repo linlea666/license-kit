@@ -369,7 +369,7 @@ fingerprint = hex( sha256( fingerprint_salt + ":" + 机器唯一标识 ) )
                 { "name": "funnel", "step": "activation_shown", "count": 2 } ],
   "ts": 1796947860, "nonce": "…" }
 ```
-- **怎么上报**：本地累计，每天或每小时报一次；离线时攒着，下次联网补报。
+- **怎么上报**：本地累计，每天或每小时报一次；离线时攒着，下次联网补报。Rust SDK 已经实现：`client.track(Counter::new("update", 1).dim("step", "shown").dim("version", "0.2.0"))` 本地累计（不联网），`client.flush_events()` 上报（建议每小时一次、以及退出前；离线时保留，超过 30 天的丢弃）；也可以用 `report_events(day, counters)` 直接上报某一天的累计值。按哪个时区划分「天」用 `ClientBuilder::stats_utc_offset_hours`（默认 8，应与后台产品的时区一致）。
 - **只能报后台登记过的计数器和维度**：其他的一律返回 `unknown_counter`。
   - 每个产品自带 `funnel`（维度 `step`）、`link_click`（维度 `kind`、`scope`）、`update`（维度 `step`、`version`，见 4.11）和 `agreement`（维度 `version`，见第 10 节）；
   - 其余计数器在后台「计数器」里添加。
@@ -640,7 +640,7 @@ fingerprint = hex( sha256( fingerprint_salt + ":" + 机器唯一标识 ) )
 3. **新增接口**：`GET /help`、`POST /feedback`、`GET /feedback/{id}`、`GET /update/{target}/{arch}/{current_version}`、`GET /api/files/{sha256}.{ext}`。
 4. **新增错误码**：`feedback_invalid`、`not_found`。
 5. **与需求说明的差异**：查看反馈时 secret 放在请求头 `X-Feedback-Secret`，不放在网址里。
-6. **Rust SDK**：`Link.url` 改为 `Option<String>`（**升级 SDK 后需要改一处代码**）；新增 `config_caps`、`app_version`、`refresh_config`、`help`、`submit_feedback`、`feedback`。
+6. **Rust SDK**：`Link.url` 改为 `Option<String>`（**升级 SDK 后需要改一处代码**）；新增 `config_caps`、`app_version`、`refresh_config`、`help`、`submit_feedback`、`feedback`；v0.2.2 新增使用统计 `track`、`flush_events`、`report_events`、`stats_day`、`stats_utc_offset_hours`。
 
 ---
 

@@ -12,11 +12,12 @@
 //! 用法：cargo run --example license-cli -- <命令>
 //!   fingerprint | activate <激活码> [--dry-run] | trial | check | refresh | status | config [locale] [channel] | unbind
 //!   help [locale] | feedback <类型> <内容> [联系方式] | feedback-view <id> <secret>
+//!   event <计数器> [维度=值 ...]（本地累计一次并立即上报）
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use license_sdk::storage::{default_storage, FileStorage};
-use license_sdk::{Blocked, Client, DeviceInfo, Error, LicenseState, NewFeedback};
+use license_sdk::{Blocked, Client, Counter, DeviceInfo, Error, LicenseState, NewFeedback};
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| {
@@ -320,6 +321,21 @@ async fn main() {
                 println!("  回复 {}：{}", fmt_time(r.created_at), r.content);
             }
         }
+        Some("event") => {
+            let Some(name) = args.get(1) else {
+                eprintln!("用法：event <计数器> [维度=值 ...]");
+                std::process::exit(2)
+            };
+            let mut c = Counter::new(name, 1);
+            for kv in &args[2..] {
+                if let Some((k, v)) = kv.split_once('=') {
+                    c = c.dim(k, v);
+                }
+            }
+            client.track(c).unwrap_or_else(|e| fail(e));
+            let n = client.flush_events().await.unwrap_or_else(|e| fail(e));
+            println!("统计已上报 {n} 条（{}）", client.stats_day());
+        }
         Some("unbind") => {
             let r = client.unbind().await.unwrap_or_else(|e| fail(e));
             println!(
@@ -329,7 +345,7 @@ async fn main() {
             print_state(&client);
         }
         _ => {
-            eprintln!("用法：license-cli fingerprint | activate <激活码> [--dry-run] | trial | check | refresh | status | config [locale] [channel] | unbind | help [locale] | feedback <类型> <内容> [联系方式] | feedback-view <id> <secret>");
+            eprintln!("用法：license-cli fingerprint | activate <激活码> [--dry-run] | trial | check | refresh | status | config [locale] [channel] | unbind | help [locale] | feedback <类型> <内容> [联系方式] | feedback-view <id> <secret> | event <计数器> [维度=值 ...]");
             std::process::exit(2)
         }
     }

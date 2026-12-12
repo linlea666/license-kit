@@ -34,9 +34,10 @@ pub mod storage;
 pub mod token;
 
 pub use client::{
-    Activation, Agreement, Client, ClientBuilder, DeviceInfo, FeedbackContext, FeedbackReply,
-    FeedbackTicket, FeedbackView, HelpContent, HelpGroup, HelpStep, Image, Link, NewFeedback,
-    Notice, NoticeEntry, PlatformStatus, QrCode, RemoteConfig, Status, UnbindResult, Update,
+    Activation, Agreement, Client, ClientBuilder, Counter, DeviceInfo, FeedbackContext,
+    FeedbackReply, FeedbackTicket, FeedbackView, HelpContent, HelpGroup, HelpStep, Image, Link,
+    NewFeedback, Notice, NoticeEntry, PlatformStatus, QrCode, RemoteConfig, Status, UnbindResult,
+    Update,
 };
 pub use entitlement::{Entitlement, Entitlements};
 pub use error::{ApiError, Error};

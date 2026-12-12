@@ -54,6 +54,7 @@ if client.allows("douyin") { /* ... */ }
 | 入口与公告等配置 | `config()` 只返回验签通过的配置；`ttl` 内直接用缓存，拉取失败时退回上一份缓存。用 `config_caps()`、`app_version()` 声明能力和版本后，拿到入口位置、二维码、公告、平台维护状态、协议版本；`refresh_config()` 忽略缓存重新拉取 |
 | 帮助教程 | `help()` 验签、缓存规则同上；图片由软件自己下载并校验 sha256 |
 | 用户反馈 | `submit_feedback()` 自动带上指纹、令牌和系统版本，返回 id 和 secret；`feedback(id, secret)` 查看回复 |
+| 使用统计 | `track(Counter)` 本地按天累计（不联网），`flush_events()` 上报并在离线时保留、超过 30 天丢弃；自动带上指纹、令牌、版本和系统 |
 | 软件更新 | 不在 SDK 里：Tauri 软件用 `tauri-plugin-updater` 直接请求平台的 `/update/...`，见接入文档 4.11 |
 
 ## 命令行示例

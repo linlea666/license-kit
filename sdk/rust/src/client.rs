@@ -1,5 +1,6 @@
 //! 联网调用与本地状态管理。接口约定见 docs/INTEGRATION.md 第 4 节。
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -309,6 +310,35 @@ pub struct HelpContent {
     pub kid: String,
 }
 
+/// 一个使用统计计数器（`/events`）。名称和维度必须在后台登记过（`funnel`、`link_click`、`update`、`agreement` 每个产品自带）。
+/// 只报次数和类型，**不要**把链接、标题、文件路径放进维度。
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Counter {
+    pub name: String,
+    #[serde(default)]
+    pub dims: BTreeMap<String, String>,
+    pub count: u64,
+}
+
+impl Counter {
+    pub fn new(name: &str, count: u64) -> Self {
+        Self {
+            name: name.into(),
+            dims: BTreeMap::new(),
+            count,
+        }
+    }
+    /// 加一个维度，如 `.dim("step", "shown")`。
+    pub fn dim(mut self, key: &str, value: &str) -> Self {
+        self.dims.insert(key.into(), value.into());
+        self
+    }
+    fn key(&self) -> String {
+        let dims: Vec<String> = self.dims.iter().map(|(k, v)| format!("{k}={v}")).collect();
+        format!("{}?{}", self.name, dims.join("&"))
+    }
+}
+
 /// 反馈的上下文。只有用户主动勾选「附上出错的链接」时才填 `link`。
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct FeedbackContext {
@@ -381,7 +411,14 @@ struct State {
     fingerprint: Option<FingerprintRecord>,
     config: Option<CachedConfig>,
     help: Option<CachedConfig>,
+    /// 还没上报的使用统计：日期 → 计数器（当天的累计值）
+    #[serde(default)]
+    events: BTreeMap<String, BTreeMap<String, Counter>>,
 }
+
+/// 服务端只接受最近 30 天的统计，一次最多 500 条（INTEGRATION.md 4.8）。
+const EVENTS_MAX_DAYS: i64 = 30;
+const EVENTS_BATCH: usize = 500;
 
 /// 需要验签和缓存的内容：/config 和 /help 各存一份。
 #[derive(Clone, Copy)]
@@ -404,6 +441,7 @@ pub struct Client {
     clock: Clock,
     caps: Vec<String>,
     app_version: Option<String>,
+    stats_utc_offset: i64,
 }
 
 pub struct ClientBuilder {
@@ -418,6 +456,7 @@ pub struct ClientBuilder {
     timeout: Duration,
     caps: Vec<String>,
     app_version: Option<String>,
+    stats_utc_offset: i64,
 }
 
 impl ClientBuilder {
@@ -460,6 +499,11 @@ impl ClientBuilder {
     /// placements（按位置显示入口）、qrcode、copy（入口的动作）、notices（公告）、platforms（平台维护状态）。
     pub fn config_caps(mut self, caps: &[&str]) -> Self {
         self.caps = caps.iter().map(|c| c.to_string()).collect();
+        self
+    }
+    /// 使用统计按哪个时区划分「天」，小时数，默认 8（北京时间）。应与后台产品设置的时区一致。
+    pub fn stats_utc_offset_hours(mut self, hours: i64) -> Self {
+        self.stats_utc_offset = hours * 3600;
         self
     }
     /// 软件当前版本。`config()` 会带上它，服务端据此过滤公告、计算更新提示方式。
@@ -509,6 +553,7 @@ impl ClientBuilder {
             clock: self.clock.unwrap_or_else(|| Box::new(system_now)),
             caps: self.caps,
             app_version: self.app_version,
+            stats_utc_offset: self.stats_utc_offset,
         };
         if changed {
             client.persist()?;
@@ -547,6 +592,7 @@ impl Client {
             timeout: Duration::from_secs(15),
             caps: Vec::new(),
             app_version: None,
+            stats_utc_offset: 8 * 3600,
         }
     }
 
@@ -835,6 +881,103 @@ impl Client {
         }
     }
 
+    // ---------- 使用统计（/events） ----------
+
+    /// 统计用的「今天」，如 `2026-12-11`（按 [`ClientBuilder::stats_utc_offset_hours`] 的时区）。
+    pub fn stats_day(&self) -> String {
+        day_string((self.now() + self.stats_utc_offset).div_euclid(86400))
+    }
+
+    /// 本地累计一次计数（不联网），保存在本地，由 [`Client::flush_events`] 上报。
+    /// 例：`client.track(Counter::new("update", 1).dim("step", "shown").dim("version", "0.2.0"))`。
+    /// 「改进产品」类计数器在用户关闭统计时不要调用。
+    pub fn track(&self, counter: Counter) -> Result<(), Error> {
+        let day = self.stats_day();
+        {
+            let mut st = self.state.lock().unwrap();
+            let slot = st.events.entry(day).or_default();
+            slot.entry(counter.key())
+                .and_modify(|c| c.count += counter.count)
+                .or_insert(counter);
+        }
+        self.persist()
+    }
+
+    /// 上报本地攒下的统计（建议每小时一次、以及退出前）。离线时保留，下次补报；超过 30 天的丢弃。
+    /// 上报的是当天的累计值，服务端取最大值，所以重复上报不会重复计数。返回上报的条数。
+    pub async fn flush_events(&self) -> Result<usize, Error> {
+        let today = self.stats_day();
+        let today_n = (self.now() + self.stats_utc_offset).div_euclid(86400);
+        let pending: Vec<(String, Vec<Counter>)> = {
+            let mut st = self.state.lock().unwrap();
+            st.events
+                .retain(|d, _| day_number(d).is_some_and(|n| today_n - n < EVENTS_MAX_DAYS));
+            st.events
+                .iter()
+                .map(|(d, m)| (d.clone(), m.values().cloned().collect()))
+                .collect()
+        };
+        let mut sent = 0;
+        let mut result = Ok(());
+        for (day, counters) in pending {
+            let mut ok = true;
+            for chunk in counters.chunks(EVENTS_BATCH) {
+                match self.report_events(&day, chunk).await {
+                    Ok(n) => sent += n,
+                    // 网络等暂时性问题：保留，下次补报
+                    Err(e) if e.is_transient() => return self.persist().and(Err(e)),
+                    // 未登记的计数器等开发错误：这一天的数据永远不会被接受，丢掉，把错误交给调用方
+                    Err(e) => {
+                        ok = false;
+                        result = Err(e);
+                        break;
+                    }
+                }
+            }
+            // 当天的还要继续累计；以前的报完（或确定报不上）就删掉
+            if day != today || !ok {
+                self.state.lock().unwrap().events.remove(&day);
+            }
+        }
+        self.persist()?;
+        result.map(|_| sent)
+    }
+
+    /// 直接上报某一天的计数（累计值）。一般用 [`Client::track`] + [`Client::flush_events`] 就够了。
+    /// 自动带上指纹、令牌（已激活时）、app_version 和系统版本。
+    pub async fn report_events(&self, day: &str, counters: &[Counter]) -> Result<usize, Error> {
+        let list: Vec<Value> = counters
+            .iter()
+            .map(|c| {
+                let mut m = serde_json::Map::new();
+                for (k, v) in &c.dims {
+                    m.insert(k.clone(), json!(v));
+                }
+                m.insert("name".into(), json!(c.name));
+                m.insert("count".into(), json!(c.count));
+                Value::Object(m)
+            })
+            .collect();
+        let mut body = json!({
+            "fingerprint": self.fingerprint,
+            "app_version": self.app_version.clone().unwrap_or_default(),
+            "os": fingerprint::os_version(),
+            "day": day,
+            "counters": list,
+        });
+        if let Some(tok) = self.state.lock().unwrap().token.clone() {
+            body["token"] = json!(tok);
+        }
+        #[derive(Deserialize)]
+        struct Accepted {
+            accepted: usize,
+        }
+        let r: Accepted = self
+            .send(reqwest::Method::POST, "/events", Some(body), None)
+            .await?;
+        Ok(r.accepted)
+    }
+
     /// 会员中心信息。
     pub async fn status(&self) -> Result<Status, Error> {
         let tok = self.token()?;
@@ -1017,6 +1160,32 @@ impl Client {
 
 fn parse<T: DeserializeOwned>(data: &Value) -> Result<T, Error> {
     serde_json::from_value(data.clone()).map_err(|e| Error::Protocol(e.to_string()))
+}
+
+/// 从 1970-01-01 起的第几天 → `YYYY-MM-DD`（Howard Hinnant 的公历算法）。
+fn day_string(days: i64) -> String {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    format!("{:04}-{m:02}-{d:02}", yoe + era * 400 + i64::from(m <= 2))
+}
+
+/// `YYYY-MM-DD` → 从 1970-01-01 起的第几天。
+fn day_number(s: &str) -> Option<i64> {
+    let mut it = s.splitn(3, '-').map(|p| p.parse::<i64>().ok());
+    let (y, m, d) = (it.next()??, it.next()??, it.next()??);
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = (m + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    Some(era * 146_097 + doe - 719_468)
 }
 
 fn urlencode(s: &str) -> String {
@@ -1290,6 +1459,65 @@ mod tests {
             c.config_query("zh-CN", "taobao"),
             "/config?locale=zh-CN&channel=taobao&app_version=0.3.0&caps=placements,qrcode,notices"
         );
+    }
+
+    #[test]
+    fn stats_days() {
+        for (days, s) in [
+            (0, "1970-01-01"),
+            (20798, "2026-12-11"),
+            (11016, "2000-02-29"),
+            (-1, "1969-12-31"),
+        ] {
+            assert_eq!(day_string(days), s);
+            assert_eq!(day_number(s), Some(days));
+        }
+        let f = fixture();
+        // IAT = 2026-12-10 10:53:20 UTC = 北京时间 18:53；再过 6 小时就是北京时间的第二天
+        assert_eq!(f.client.stats_day(), "2026-12-10");
+        f.now.store(IAT + 6 * H, Ordering::SeqCst);
+        assert_eq!(f.client.stats_day(), "2026-12-11");
+    }
+
+    #[test]
+    fn track_accumulates_per_day_and_dims() {
+        let f = fixture();
+        let shown = || {
+            Counter::new("update", 1)
+                .dim("step", "shown")
+                .dim("version", "0.2.0")
+        };
+        f.client.track(shown()).unwrap();
+        f.client.track(shown()).unwrap();
+        f.client
+            .track(
+                Counter::new("update", 1)
+                    .dim("version", "0.2.0")
+                    .dim("step", "installed"),
+            )
+            .unwrap();
+        f.now.store(IAT + 24 * H, Ordering::SeqCst);
+        f.client.track(shown()).unwrap();
+        let st = f.client.state.lock().unwrap();
+        let first = &st.events["2026-12-10"];
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[&shown().key()].count, 2);
+        assert_eq!(st.events["2026-12-11"][&shown().key()].count, 1);
+    }
+
+    #[tokio::test]
+    async fn flush_keeps_events_when_offline() {
+        let f = fixture();
+        f.client
+            .track(Counter::new("funnel", 3).dim("step", "activation_shown"))
+            .unwrap();
+        let err = f.client.flush_events().await.unwrap_err();
+        assert!(err.is_transient());
+        assert_eq!(f.client.state.lock().unwrap().events.len(), 1);
+        // 超过 30 天的不再补报
+        f.now.store(IAT + 31 * 24 * H, Ordering::SeqCst);
+        let _ = f.client.flush_events().await;
+        assert!(f.client.state.lock().unwrap().events.is_empty());
     }
 
     #[tokio::test]
