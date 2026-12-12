@@ -675,5 +675,6 @@ fingerprint = hex( sha256( fingerprint_salt + ":" + 机器唯一标识 ) )
 - 解析失败时调用一次 `refresh_config()`，尽快拿到最新的维护状态。
 
 **用户协议**（4.6 `agreement`）
+- 用户协议、隐私政策的网页可以直接在后台「内容运营 → 页面」里用模板写好并发布（网址形如 `https://<域名>/p/<产品标识>/privacy`），再在入口配置里选择这个页面。软件只管打开 `terms`、`privacy` 入口的 `url`，不需要知道页面在哪里。
 - 第一次启动、或 `agreement.version` 比本机记录的大时，弹出同意窗口：显示 `title`、`summary`，以及打开 `terms`、`privacy` 入口（位置 `about`）的按钮。用户点「同意」后记下版本号；不同意就退出软件。
 - 同意时用 `/events` 上报计数器 `agreement`（维度 `version`），后台能看到各版本的同意人数。
